@@ -12,7 +12,7 @@ features per zone in event time (trips in the last 5/30/60 minutes, mean
 fare and distance over 15 minutes, a demand-spike ratio). Each batch of
 feature updates is committed, **together with the Kafka offset that
 produced it and the window state**, as one entry in a 5-node Raft log. The
-Raft implementation is written from scratch in Go (no Raft library). A gRPC
+Raft implementation is in Go and uses no Raft library. A gRPC
 FeatureService serves the features, either linearizably (ReadIndex on the
 leader) or from a Redis cache with a stated staleness bound. Every feature
 row is also written to an append-only Postgres history, so training data
@@ -111,8 +111,8 @@ end-to-end exactly-once, because two things sit outside the Raft entry:
 - **Postgres history** is written before the proposal. If the worker dies in
   between, the rows exist without a commit; the restarted worker recomputes
   the *same* rows and the upsert is a no-op. The key is `(feature_view,
-  zone, window_end)`, not including `source_offset` as the blueprint
-  suggested, because batch boundaries move with the adaptive batching: the
+  zone, window_end)`, not including `source_offset` as first planned,
+  because batch boundaries move with the adaptive batching: the
   same window can be produced by a batch ending at a different offset.
   Including the offset in the key would allow duplicate rows. Instead, any
   rewrite with *different* values is counted in `conflicting_rewrites`

@@ -1,6 +1,6 @@
 # StreamForge
 
-**A real-time feature store whose online store is a 5-node Raft cluster written from scratch in Go, tested against crashes, pauses and network partitions.**
+**A real-time feature store whose online store is a 5-node Raft cluster built in Go without a consensus library, tested against crashes, pauses and network partitions.**
 
 [![ci](https://github.com/sohamb17/streamforge/actions/workflows/ci.yml/badge.svg)](https://github.com/sohamb17/streamforge/actions/workflows/ci.yml)
 &nbsp;**[Live demo →](https://sohamb17.github.io/streamforge/)** · [Walkthrough](docs/WALKTHROUGH.md) · [Measured results](bench/results/gate4/REPORT.md) · [Fault-injection results](bench/results/faults/SUMMARY.md)
@@ -60,7 +60,7 @@ training/serving consistency, not a tuned model.
 |---|---|---|
 | Event log | Kafka (KRaft), topic partitioned by pickup zone | `cmd/replayer`, `internal/tlc` |
 | Stream processing | Go consumer group, event-time 1-minute buckets, 30 s watermark lateness, late events counted not merged | `internal/window`, `internal/worker` |
-| Online store | **Raft written from scratch** (`internal/raft`: pure tick-driven core), WAL + snapshots, gRPC transport | `internal/raft`, `internal/raftnode`, `internal/store` |
+| Online store | **Raft built without a consensus library** (`internal/raft`: pure tick-driven core), WAL + snapshots, gRPC transport | `internal/raft`, `internal/raftnode`, `internal/store` |
 | Serving | gRPC with deadlines; ReadIndex reads or Redis read-through cache with TTL bound and circuit breaker | `internal/serving`, `internal/cache` |
 | Offline history | Postgres, idempotent upsert, point-in-time join | `internal/history` |
 | Verification | Porcupine linearizability checks, deterministic simulation, oracle, parity, mutation testing | `internal/raftsim`, `internal/probe`, `cmd/verify`, `faults/` |

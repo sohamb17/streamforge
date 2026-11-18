@@ -107,7 +107,7 @@ export default function App() {
           <span className="dot" />
           {isLive ? "Live cluster" : "Simulation in your browser"}
         </span>
-        <div className="tag">A real-time feature store on a Raft cluster written from scratch in Go. Break it and watch the answers stay correct.</div>
+        <div className="tag">A real-time feature store on a Raft cluster built in Go without a consensus library. Break it and watch the answers stay correct.</div>
         <nav className="top-links">
           <a href="#how">How it works</a>
           <a href={REPO} target="_blank" rel="noreferrer">GitHub</a>

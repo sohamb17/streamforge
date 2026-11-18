@@ -34,7 +34,7 @@ export function Architecture() {
       <Box x={10} y={30} w={160} h={78} title="Replayer" sub={"NYC TLC trips\n(or synthetic), Go"} color="#38bdf8" />
       <Box x={230} y={30} w={180} h={78} title="Kafka" sub={"topic trips, 6 partitions\nkeyed by pickup zone"} color="#38bdf8" />
       <Box x={470} y={30} w={200} h={78} title="Stream workers" sub={"event-time windows,\nwatermark, late policy (Go)"} />
-      <Box x={730} y={20} w={230} h={98} title="Online store: 5-node Raft" sub={"Raft written from scratch in Go\nfeatures + window state + offset\ncommitted in one log entry"} color="#fbbf24" />
+      <Box x={730} y={20} w={230} h={98} title="Online store: 5-node Raft" sub={"Raft in Go, no Raft library\nfeatures + window state + offset\ncommitted in one log entry"} color="#fbbf24" />
       <Box x={1010} y={30} w={160} h={78} title="Redis" sub={"read-through cache\nTTL = staleness bound"} color="#a78bfa" />
       <Box x={730} y={200} w={230} h={78} title="FeatureService (gRPC)" sub={"deadlines propagated;\nlinearizable or bounded-stale"} />
       <Box x={1010} y={200} w={160} h={78} title="Model / this page" sub={"GetFeatures(zone ids)"} color="#38bdf8" />
@@ -67,7 +67,7 @@ export function HowItWorks() {
       </p>
       <p>
         The point is not that feature stores are new. The point is the hard part underneath: the online store is a
-        <b> 5-node Raft cluster implemented from scratch in Go</b>, and the answers must stay correct while processes crash,
+        <b> 5-node Raft cluster built in Go without a consensus library</b>, and the answers must stay correct while processes crash,
         messages are duplicated and the network splits. The buttons above do exactly that: to the running containers on the live cluster, or to the same Go code on a simulated network in the browser version.
       </p>
       <Architecture />
