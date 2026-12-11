@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -43,6 +44,9 @@ func main() {
 	electionTicks := flag.Int("election-ticks", 15, "election timeout in ticks (randomized up to 2x)")
 	heartbeatTicks := flag.Int("heartbeat-ticks", 3, "heartbeat interval in ticks")
 	snapEvery := flag.Uint64("snapshot-every", 2000, "entries between snapshots")
+	readyLag := flag.Uint64("ready-lag", 1000, "/readyz fails while applied trails commit by more than this many entries")
+	transferOnStop := flag.Duration("transfer-on-stop", 2*time.Second,
+		"on SIGTERM, how long a leader waits to hand leadership to a follower before stopping (0 disables)")
 	flag.Parse()
 
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil)).With("svc", "storenode")
@@ -111,6 +115,64 @@ func main() {
 		log.Warn("transport partition set", "blocked", blocked)
 		json.NewEncoder(w).Encode(map[string]any{"blocked": blocked})
 	})
+	// /livez: the run loop answers. /readyz: the node can serve its part of
+	// the cluster - it knows a leader (or is one) and has applied everything
+	// it knows is committed, within -ready-lag entries. Kubernetes uses
+	// readiness to pace rolling restarts: the next pod is not restarted until
+	// the restarted one has rejoined and caught up, so a rollout never takes
+	// out a majority.
+	mux.HandleFunc("/livez", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+		defer cancel()
+		if _, err := node.Status(ctx); err != nil {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		w.Write([]byte("ok\n"))
+	})
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+		defer cancel()
+		st, err := node.Status(ctx)
+		switch {
+		case err != nil:
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		case st.Lead == 0:
+			http.Error(w, "no known leader", http.StatusServiceUnavailable)
+		case st.Commit > st.Applied+*readyLag:
+			http.Error(w, fmt.Sprintf("catching up: applied %d of %d", st.Applied, st.Commit), http.StatusServiceUnavailable)
+		default:
+			fmt.Fprintf(w, "ok role=%s term=%d applied=%d\n", st.Role, st.Term, st.Applied)
+		}
+	})
+	// POST /admin/transfer?to=N moves leadership to node N (or, without
+	// "to", to the most caught-up follower). Used by the transfer fault
+	// scenario and handy for planned maintenance.
+	mux.HandleFunc("/admin/transfer", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		var to uint64
+		if s := r.URL.Query().Get("to"); s != "" {
+			v, err := strconv.ParseUint(s, 10, 64)
+			if err != nil {
+				http.Error(w, "bad node id", http.StatusBadRequest)
+				return
+			}
+			to = v
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		defer cancel()
+		t0 := time.Now()
+		lead, err := node.TransferLeadership(ctx, to)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"leader": lead, "took_ms": float64(time.Since(t0).Microseconds()) / 1000})
+	})
 	mux.HandleFunc("/admin/status", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
 		defer cancel()
@@ -132,6 +194,20 @@ func main() {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	<-sig
-	gs.Stop()
+	// Graceful shutdown: if this node leads, hand leadership to the most
+	// caught-up follower first, so a rolling restart costs one round trip of
+	// write unavailability instead of an election timeout.
+	if node.IsLeader() && *transferOnStop > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), *transferOnStop)
+		t0 := time.Now()
+		to, err := node.TransferLeadership(ctx, 0)
+		cancel()
+		if err != nil {
+			log.Warn("leadership transfer before shutdown failed; stopping anyway", "err", err)
+		} else {
+			log.Info("leadership transferred before shutdown", "to", to, "took", time.Since(t0))
+		}
+	}
+	gs.GracefulStop()
 	node.Stop()
 }

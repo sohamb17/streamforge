@@ -37,7 +37,8 @@ func toStatus(ctx context.Context, err error) error {
 	case errors.As(err, &nl):
 		_ = grpc.SetTrailer(ctx, metadata.Pairs(LeaderTrailer, strconv.FormatUint(nl.Lead, 10)))
 		return status.Error(codes.FailedPrecondition, err.Error())
-	case errors.Is(err, raft.ErrNotReady):
+	case errors.Is(err, raft.ErrNotReady), errors.Is(err, raft.ErrTransferInProgress):
+		// Not applied; the client backs off and finds the (new) leader.
 		return status.Error(codes.Unavailable, err.Error())
 	case errors.Is(err, raftnode.ErrUnknownOutcome):
 		return status.Error(codes.Unknown, err.Error())

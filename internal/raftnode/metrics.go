@@ -34,6 +34,8 @@ var (
 		Name: "streamforge_raft_messages_sent_total", Help: "Raft messages handed to the transport."}, []string{"type"})
 	mMsgsDropped = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "streamforge_raft_messages_dropped_total", Help: "Raft messages dropped by the transport."}, []string{"reason"})
+	mTransfers = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "streamforge_raft_leader_transfers_total", Help: "Leadership transfers this node started as leader."})
 	mApplyBatch = promauto.NewHistogram(prometheus.HistogramOpts{
 		Name: "streamforge_raft_apply_batch_entries", Help: "Entries applied per Ready.", Buckets: prometheus.ExponentialBuckets(1, 2, 12)})
 )

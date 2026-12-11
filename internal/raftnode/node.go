@@ -202,6 +202,80 @@ func (n *Node) Propose(ctx context.Context, data []byte) (store.Result, error) {
 	}
 }
 
+// TransferLeadership hands leadership to node `to`, or, when to is 0, to the
+// follower whose log is furthest along. It returns the new leader's id once
+// this node has stepped down and another node leads, or an error if this
+// node is not the leader or ctx ends first. Writes sent to this node while
+// the transfer is pending fail with raft.ErrTransferInProgress, which clients
+// retry.
+//
+// storenode calls it on SIGTERM, so a rolling restart moves leadership away
+// in one round trip instead of waiting out an election timeout.
+func (n *Node) TransferLeadership(ctx context.Context, to uint64) (uint64, error) {
+	errc := make(chan error, 1)
+	f := func() {
+		st := n.core.Status()
+		if st.Role != raft.Leader {
+			errc <- &raft.NotLeaderError{Lead: st.Lead}
+			return
+		}
+		target := to
+		if target == 0 {
+			target = bestTransferTarget(st)
+		}
+		if target == 0 {
+			errc <- errors.New("raftnode: no active follower to transfer leadership to")
+			return
+		}
+		errc <- n.core.TransferLeader(target)
+	}
+	select {
+	case n.fnc <- f:
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case <-n.stopc:
+		return 0, ErrStopped
+	}
+	select {
+	case err := <-errc:
+		if err != nil {
+			return 0, err
+		}
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+	mTransfers.Inc()
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if l := n.Leader(); !n.IsLeader() && l != 0 && l != n.cfg.ID {
+			return l, nil
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-n.stopc:
+			return 0, ErrStopped
+		}
+	}
+}
+
+// bestTransferTarget picks the recently active follower with the highest
+// match index, so the transfer needs the least catch-up.
+func bestTransferTarget(st raft.Status) uint64 {
+	var best, bestMatch uint64
+	for id, pr := range st.Progress {
+		if id == st.ID || !pr.RecentActive {
+			continue
+		}
+		if best == 0 || pr.Match > bestMatch || (pr.Match == bestMatch && id < best) {
+			best, bestMatch = id, pr.Match
+		}
+	}
+	return best
+}
+
 // LinearizableRead returns once this node's state machine reflects every
 // write committed before the call (ReadIndex). Only the leader serves it.
 func (n *Node) LinearizableRead(ctx context.Context) error {
@@ -342,7 +416,11 @@ func (n *Node) run() {
 func (n *Node) propose(p propReq) {
 	idx, term, err := n.core.Propose(p.data)
 	if err != nil {
-		mProposals.WithLabelValues("not_leader").Inc()
+		outcome := "not_leader"
+		if errors.Is(err, raft.ErrTransferInProgress) {
+			outcome = "transfer_in_progress"
+		}
+		mProposals.WithLabelValues(outcome).Inc()
 		p.resp <- propResp{err: err}
 		return
 	}

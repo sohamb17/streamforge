@@ -62,11 +62,11 @@ services:
     ports: ["29092:29092"]
     volumes: [kafka:/var/lib/kafka/data]
 
-  storenode1: { <<: *store, hostname: storenode1, command: sh -c 'storenode -id 1 -peers $$PEERS -data /data', volumes: [raft1:/data] }
-  storenode2: { <<: *store, hostname: storenode2, command: sh -c 'storenode -id 2 -peers $$PEERS -data /data', volumes: [raft2:/data] }
-  storenode3: { <<: *store, hostname: storenode3, command: sh -c 'storenode -id 3 -peers $$PEERS -data /data', volumes: [raft3:/data] }
-  storenode4: { <<: *store, hostname: storenode4, command: sh -c 'storenode -id 4 -peers $$PEERS -data /data', volumes: [raft4:/data] }
-  storenode5: { <<: *store, hostname: storenode5, command: sh -c 'storenode -id 5 -peers $$PEERS -data /data', volumes: [raft5:/data] }
+  storenode1: { <<: *store, hostname: storenode1, command: sh -c 'exec storenode -id 1 -peers $$PEERS -data /data', volumes: [raft1:/data] }
+  storenode2: { <<: *store, hostname: storenode2, command: sh -c 'exec storenode -id 2 -peers $$PEERS -data /data', volumes: [raft2:/data] }
+  storenode3: { <<: *store, hostname: storenode3, command: sh -c 'exec storenode -id 3 -peers $$PEERS -data /data', volumes: [raft3:/data] }
+  storenode4: { <<: *store, hostname: storenode4, command: sh -c 'exec storenode -id 4 -peers $$PEERS -data /data', volumes: [raft4:/data] }
+  storenode5: { <<: *store, hostname: storenode5, command: sh -c 'exec storenode -id 5 -peers $$PEERS -data /data', volumes: [raft5:/data] }
 
   worker1: { <<: *worker, hostname: worker1 }
   worker2: { <<: *worker, hostname: worker2 }

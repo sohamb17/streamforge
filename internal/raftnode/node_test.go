@@ -236,3 +236,84 @@ func TestRecoverFromTornWAL(t *testing.T) {
 		t.Fatalf("commit should be clamped to last index, got %d", st.HardState.Commit)
 	}
 }
+
+// TestTransferLeadershipOverNetwork moves leadership between real nodes
+// talking gRPC, under a steady stream of client writes, and checks that no
+// acknowledged write is lost and that the handover is faster than an
+// election timeout would be.
+func TestTransferLeadershipOverNetwork(t *testing.T) {
+	c := newCluster(t, 5)
+	cli, err := storeclient.New(c.addrs, "transfer-client")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	old := c.waitLeader(5 * time.Second)
+	for i := 0; i < 20; i++ {
+		if err := cli.Put(ctx, fmt.Sprintf("before-%d", i), fmt.Sprint(i)); err != nil {
+			t.Fatalf("put before transfer: %v", err)
+		}
+	}
+
+	// Keep writing while leadership moves; the client must ride through it.
+	done := make(chan error, 1)
+	stop := make(chan struct{})
+	written := 0
+	go func() {
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				done <- nil
+				return
+			default:
+			}
+			if err := cli.Put(ctx, fmt.Sprintf("during-%d", i), fmt.Sprint(i)); err != nil {
+				done <- fmt.Errorf("put during transfer: %w", err)
+				return
+			}
+			written = i + 1
+		}
+	}()
+	time.Sleep(50 * time.Millisecond)
+
+	t0 := time.Now()
+	tctx, tcancel := context.WithTimeout(ctx, 3*time.Second)
+	newLead, err := c.nodes[old].node.TransferLeadership(tctx, 0)
+	tcancel()
+	took := time.Since(t0)
+	if err != nil {
+		t.Fatalf("TransferLeadership: %v", err)
+	}
+	if newLead == old {
+		t.Fatalf("leadership stayed on node %d", old)
+	}
+	t.Logf("leadership moved %d -> %d in %v", old, newLead, took)
+	// An election needs at least one full election timeout to even start.
+	if timeout := 15 * 10 * time.Millisecond; took >= timeout {
+		t.Errorf("transfer took %v, not faster than one election timeout (%v)", took, timeout)
+	}
+	time.Sleep(100 * time.Millisecond)
+	close(stop)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if written == 0 {
+		t.Fatal("no writes were acknowledged during the transfer")
+	}
+
+	// Followers refuse to transfer; every acknowledged write is readable.
+	if _, err := c.nodes[old].node.TransferLeadership(ctx, 0); err == nil {
+		t.Fatal("old leader accepted a second transfer after stepping down")
+	}
+	for i := 0; i < 20; i++ {
+		v, ok, err := cli.Get(ctx, fmt.Sprintf("before-%d", i), true)
+		if err != nil || !ok || v != fmt.Sprint(i) {
+			t.Fatalf("before-%d after transfer: %q, %v, %v", i, v, ok, err)
+		}
+	}
+	v, ok, err := cli.Get(ctx, fmt.Sprintf("during-%d", written-1), true)
+	if err != nil || !ok || v != fmt.Sprint(written-1) {
+		t.Fatalf("last write during transfer: %q, %v, %v", v, ok, err)
+	}
+}
