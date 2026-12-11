@@ -1,0 +1,123 @@
+# The 5-node Raft store as a StatefulSet.
+#
+# Design decisions (each one is a question an interviewer can ask):
+#
+# * Stable identity. Pod storenode-N is Raft node N+1 forever. The peer list
+#   names pods through the headless Service's DNS, so a rescheduled pod keeps
+#   its id and finds its peers again.
+# * Its own disk. volumeClaimTemplates give every pod a PersistentVolume for
+#   the WAL and snapshots. A restarted pod recovers from its WAL instead of
+#   rejoining empty (an empty rejoin could vote twice in one term).
+# * Peers must resolve before they are ready. publishNotReadyAddresses lets
+#   nodes reach each other during the first election; otherwise no pod is
+#   ready until there is a leader, and there is no leader until pods can talk.
+# * Parallel start. OrderedReady would wait for storenode-0 to be ready before
+#   creating storenode-1, but storenode-0 cannot be ready (no leader) alone.
+# * What "ready" means. /readyz passes when the node knows a leader and has
+#   applied what it knows is committed. Rolling updates wait for it, so the
+#   next pod is not restarted while the previous one is still catching up.
+# * Never lose quorum to maintenance. The PodDisruptionBudget allows one
+#   voluntary disruption at a time (node drains, cluster upgrades): 4 of 5
+#   stay up, and a majority is 3.
+# * Leader handover on shutdown. SIGTERM makes a leader transfer leadership to
+#   the most caught-up follower before exiting (-transfer-on-stop), so a
+#   rolling restart does not wait out an election timeout.
+# * Spread across zones. Topology spread keeps the 5 pods at 2/2/1 over three
+#   zones: losing any one zone leaves at least 3 nodes, a majority.
+apiVersion: v1
+kind: Service
+metadata:
+  name: storenode
+  labels: { app: storenode }
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: { app: storenode }
+  ports:
+    - { name: raft, port: 7000 }
+    - { name: http, port: 9100 }
+---
+# Clients (FeatureService, probe, loadgen) dial any ready pod; the store
+# client follows the leader hint from there.
+apiVersion: v1
+kind: Service
+metadata:
+  name: storenode-client
+  labels: { app: storenode }
+spec:
+  selector: { app: storenode }
+  ports:
+    - { name: raft, port: 7000 }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: storenode
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: { app: storenode }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: storenode
+spec:
+  serviceName: storenode
+  replicas: 5
+  podManagementPolicy: Parallel
+  updateStrategy:
+    type: RollingUpdate
+  selector:
+    matchLabels: { app: storenode }
+  template:
+    metadata:
+      labels: { app: storenode }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9100"
+    spec:
+      terminationGracePeriodSeconds: 15
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels: { app: storenode }
+      containers:
+        - name: storenode
+          image: streamforge:dev
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c"]
+          # Pod storenode-N is Raft node N+1. exec, so SIGTERM reaches
+          # storenode itself and triggers the leadership handover.
+          args:
+            - |
+              ID=$(( ${HOSTNAME##*-} + 1 ))
+              exec storenode -id "$ID" -data /data -listen :7000 -http :9100 \
+                -transfer-on-stop 3s \
+                -peers 1=storenode-0.storenode:7000,2=storenode-1.storenode:7000,3=storenode-2.storenode:7000,4=storenode-3.storenode:7000,5=storenode-4.storenode:7000
+          ports:
+            - { name: raft, containerPort: 7000 }
+            - { name: http, containerPort: 9100 }
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 2
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: { path: /livez, port: http }
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            failureThreshold: 6
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { memory: 512Mi }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: { storage: 1Gi }
