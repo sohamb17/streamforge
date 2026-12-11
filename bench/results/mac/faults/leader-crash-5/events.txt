@@ -1,0 +1,5 @@
+1796957735355 scenario mac-leader-crash-5 starting; leader is 1
+1796957746173 FAULT kill leader node 1
+1796957746994 new leader is node 5
+1796957767014 restart node 1
+1796957788293 CONVERGED: all nodes report the same applied index and state fingerprint

@@ -1,0 +1,8 @@
+[
+  {
+    "fault": "graceful stop of leader node 3 (SIGTERM, transfer on stop)",
+    "at_s": 10.373,
+    "write_unavailable_ms": 10.21675000000144,
+    "gap_start_s": 26.905023345
+  }
+]

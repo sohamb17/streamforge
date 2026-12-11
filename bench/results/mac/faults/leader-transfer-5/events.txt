@@ -1,0 +1,6 @@
+1796957791051 scenario mac-leader-transfer-5 starting; leader is 5
+1796957801949 FAULT graceful stop of leader node 5 (SIGTERM, transfer on stop)
+1796957802444 new leader is node 1
+{"time":"2026-12-11T02:56:41.987633757Z","level":"INFO","msg":"leadership transferred before shutdown","svc":"storenode","to":1,"took":6106417}
+1796957822506 restart node 5
+1796957843930 CONVERGED: all nodes report the same applied index and state fingerprint

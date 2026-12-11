@@ -1,0 +1,12 @@
+## before
+node 1: role=follower term=19 commit=973315 applied=973315 snap_installed=3 fingerprint=b7443c8cace83faa
+node 2: role=leader term=19 commit=973387 applied=973387 snap_installed=3 fingerprint=a3a7e230a0fffa40
+node 3: role=follower term=19 commit=973451 applied=973451 snap_installed=1 fingerprint=c31e23570eef0b9a
+node 4: role=follower term=19 commit=973522 applied=973522 snap_installed=1 fingerprint=0afdf1a2974d624b
+node 5: role=follower term=19 commit=973592 applied=973592 snap_installed=0 fingerprint=b2915578da7c19b5
+## after convergence (writers paused)
+node 1: role=leader term=20 commit=1014094 applied=1014094 snap_installed=3 fingerprint=208b9251e4f3a414
+node 2: role=follower term=20 commit=1014094 applied=1014094 snap_installed=1 fingerprint=208b9251e4f3a414
+node 3: role=follower term=20 commit=1014094 applied=1014094 snap_installed=1 fingerprint=208b9251e4f3a414
+node 4: role=follower term=20 commit=1014094 applied=1014094 snap_installed=1 fingerprint=208b9251e4f3a414
+node 5: role=follower term=20 commit=1014094 applied=1014094 snap_installed=0 fingerprint=208b9251e4f3a414

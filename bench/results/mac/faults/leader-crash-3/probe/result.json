@@ -1,0 +1,18 @@
+{
+  "ops": 106137,
+  "puts_ok": 53202,
+  "puts_unknown": 0,
+  "gets_ok": 52935,
+  "gets_failed": 0,
+  "linearizable": "ok",
+  "check_seconds": 0.06726725,
+  "max_write_gap_ms": 340.985125,
+  "max_write_gap_starts_at_s": 10.416060754,
+  "write_gaps_over_1s": 0,
+  "put_p50_ms": 1.307917,
+  "put_p99_ms": 3.584417,
+  "get_p50_ms": 1.020667,
+  "get_p99_ms": 3.104084,
+  "puts_per_sec": 1064.016451060223,
+  "gets_per_sec": 1058.6765692431284
+}

@@ -1,0 +1,8 @@
+[
+  {
+    "fault": "kill leader node 1",
+    "at_s": 10.57,
+    "write_unavailable_ms": 340.9448749999999,
+    "gap_start_s": 10.595969129
+  }
+]

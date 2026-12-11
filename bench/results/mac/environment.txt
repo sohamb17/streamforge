@@ -1,0 +1,15 @@
+date: Thu Dec 10 20:47:24 CST 2026
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+cpu: Apple M5
+cores: 10
+memory_gb: 16
+kernel: Darwin 27.2.0 arm64
+go version go1.27.5 darwin/arm64
+docker: 29.10.1
+docker_cpus: 10
+docker_mem_gb: 7.7
+kind: kind v0.33.0 go1.27.1 darwin/arm64
+repo streamforge: 998f062, 4 uncommitted files
+repo frameseek: b7178db, 0 uncommitted files
