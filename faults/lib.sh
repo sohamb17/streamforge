@@ -10,6 +10,7 @@ COMPOSE="docker compose -f deploy/compose/docker-compose.yml ${COMPOSE_EXTRA:-}"
 PROJECT=streamforge
 STORE_PEERS=${STORE_PEERS:-1=storenode1:7000,2=storenode2:7000,3=storenode3:7000,4=storenode4:7000,5=storenode5:7000}
 NODES="1 2 3 4 5"
+QUIET_WRITERS="replayer console"   # paused while checking that replicas converged
 
 ctr() { echo "${PROJECT}-storenode$1-1"; }
 
@@ -107,9 +108,13 @@ snapshot_cluster() {
 }
 
 # converged: wait until all live nodes report the same applied index and
-# fingerprint (pauses the replayer so the log stops growing).
+# fingerprint (pauses the background writers so the log stops growing).
 check_converged() {
-  docker pause "${PROJECT}-replayer-1" >/dev/null 2>&1 || true
+  # Stop every background writer: the replayer (via the workers) and the
+  # dashboard console, whose live linearizability check writes ~20 puts/s.
+  # Otherwise the nodes are always a few entries apart when sampled.
+  local w
+  for w in $QUIET_WRITERS; do docker pause "${PROJECT}-$w-1" >/dev/null 2>&1 || true; done
   local ok=0
   for _ in $(seq 1 60); do
     sleep 1
@@ -120,7 +125,7 @@ check_converged() {
     done
     if [ "$(echo $fps | tr ' ' '\n' | sort -u | wc -l | tr -d ' ')" = 1 ] && [ "$(echo $apps | tr ' ' '\n' | sort -u | wc -l | tr -d ' ')" = 1 ]; then ok=1; break; fi
   done
-  snapshot_cluster "after convergence (replayer paused)"
-  docker unpause "${PROJECT}-replayer-1" >/dev/null 2>&1 || true
+  snapshot_cluster "after convergence (writers paused)"
+  for w in $QUIET_WRITERS; do docker unpause "${PROJECT}-$w-1" >/dev/null 2>&1 || true; done
   if [ $ok = 1 ]; then note "CONVERGED: all nodes report the same applied index and state fingerprint"; else note "DIVERGED or did not converge"; return 1; fi
 }
