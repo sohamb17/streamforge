@@ -75,6 +75,12 @@ type Core struct {
 
 	snapshot *Snapshot // latest local snapshot, with data, for lagging followers
 
+	// leadTransferee is the node this leader is handing leadership to, or
+	// None. transferElapsed counts ticks since the transfer started; after
+	// one election timeout the transfer is abandoned.
+	leadTransferee  uint64
+	transferElapsed int
+
 	pendingBcast bool
 	readQueue    []*readRequest // ReadIndex requests awaiting a quorum
 	readBlocked  [][]byte       // ReadIndex requests waiting for the first commit of the term
@@ -145,7 +151,13 @@ func (c *Core) reset(term uint64) {
 	c.randomizedElectionTimeout = c.cfg.ElectionTick + c.rng.Intn(c.cfg.ElectionTick)
 	c.votes = map[uint64]bool{}
 	c.pendingBcast = false
+	c.abortTransfer()
 	c.dropReads()
+}
+
+func (c *Core) abortTransfer() {
+	c.leadTransferee = None
+	c.transferElapsed = 0
 }
 
 func (c *Core) dropReads() {
@@ -195,7 +207,14 @@ func (c *Core) becomeLeader() {
 	c.bcastAppend()
 }
 
-func (c *Core) campaign(pre bool) {
+// campaignTransfer marks vote requests sent because the leader asked this node
+// to take over. Voters accept them even inside their CheckQuorum lease, since
+// the leader they heard from is the one that started the election.
+var campaignTransfer = []byte("transfer")
+
+func (c *Core) campaign(pre bool) { c.campaignWith(pre, nil) }
+
+func (c *Core) campaignWith(pre bool, ctx []byte) {
 	if c.quorum() == 1 {
 		c.becomeCandidate()
 		c.becomeLeader()
@@ -215,7 +234,7 @@ func (c *Core) campaign(pre bool) {
 		if p == c.id {
 			continue
 		}
-		c.send(Message{Type: t, To: p, Term: term, Index: c.log.lastIndex(), LogTerm: c.log.lastTerm()})
+		c.send(Message{Type: t, To: p, Term: term, Index: c.log.lastIndex(), LogTerm: c.log.lastTerm(), Context: ctx})
 	}
 }
 
@@ -238,6 +257,14 @@ func (c *Core) Tick() {
 func (c *Core) tickLeader() {
 	c.heartbeatElapsed++
 	c.electionElapsed++
+	if c.leadTransferee != None {
+		c.transferElapsed++
+		if c.transferElapsed >= c.cfg.ElectionTick {
+			// The target did not take over within an election timeout (it is
+			// down, partitioned or too far behind). Keep leading.
+			c.abortTransfer()
+		}
+	}
 	if c.electionElapsed >= c.cfg.ElectionTick {
 		c.electionElapsed = 0
 		if c.cfg.CheckQuorum {
@@ -275,8 +302,9 @@ func (c *Core) Step(m Message) {
 	switch {
 	case m.Term > c.term:
 		if m.Type == MsgVote || m.Type == MsgPreVote {
+			force := m.Type == MsgVote && bytes.Equal(m.Context, campaignTransfer)
 			inLease := c.cfg.CheckQuorum && c.lead != None && c.electionElapsed < c.cfg.ElectionTick
-			if inLease {
+			if inLease && !force {
 				// We heard from a live leader recently. A server that wants
 				// a higher term is probably partitioned or slow; ignore it.
 				return
@@ -387,6 +415,10 @@ func (c *Core) stepFollower(m Message) {
 		c.electionElapsed = 0
 		c.lead = m.From
 		c.handleSnapshot(m)
+	case MsgTimeoutNow:
+		// Our leader is handing over. Campaign at once, without PreVote: the
+		// leader has already checked that our log is as up to date as its own.
+		c.campaignWith(false, campaignTransfer)
 	}
 }
 
@@ -464,6 +496,9 @@ func (c *Core) stepLeader(m Message) {
 		if m.Index+1 > pr.next {
 			pr.next = m.Index + 1
 		}
+		if m.From == c.leadTransferee && pr.match == c.log.lastIndex() {
+			c.sendTimeoutNow(m.From)
+		}
 		if c.maybeCommit() {
 			c.bcastAppend()
 		} else if pr.next <= c.log.lastIndex() {
@@ -473,6 +508,10 @@ func (c *Core) stepLeader(m Message) {
 		pr.recentActive = true
 		if pr.match < c.log.lastIndex() {
 			c.sendAppend(m.From)
+		} else if m.From == c.leadTransferee {
+			// Re-send in case the first TimeoutNow was lost. A target that is
+			// already campaigning ignores it: its term is higher by then.
+			c.sendTimeoutNow(m.From)
 		}
 		if len(m.Context) > 0 {
 			c.ackRead(m.From, m.Context)
@@ -584,9 +623,53 @@ func (c *Core) Propose(data []byte) (index, term uint64, err error) {
 	if c.role != Leader {
 		return 0, 0, &NotLeaderError{Lead: c.lead}
 	}
+	if c.leadTransferee != None {
+		// New entries would keep the target behind and could delay the
+		// handover indefinitely (thesis section 3.10).
+		return 0, 0, ErrTransferInProgress
+	}
 	idx := c.appendEntry(Entry{Type: EntryNormal, Data: data})
 	c.pendingBcast = true
 	return idx, c.term, nil
+}
+
+// TransferLeader hands leadership to the follower `to` (section 3.10 of the
+// Raft thesis). The leader stops accepting proposals, brings the target's log
+// up to date, then sends it MsgTimeoutNow so it campaigns immediately at the
+// next term. If the target has not taken over within one election timeout,
+// the transfer is abandoned and the leader accepts proposals again.
+//
+// A nil error means the transfer started, not that it finished: watch the
+// leader in SoftState or Status.
+func (c *Core) TransferLeader(to uint64) error {
+	if c.role != Leader {
+		return &NotLeaderError{Lead: c.lead}
+	}
+	if to == c.id {
+		return fmt.Errorf("raft: node %d is already the leader", to)
+	}
+	pr, ok := c.prs[to]
+	if !ok {
+		return fmt.Errorf("raft: node %d is not a cluster member", to)
+	}
+	if c.leadTransferee != None {
+		if c.leadTransferee == to {
+			return nil
+		}
+		return ErrTransferInProgress
+	}
+	c.leadTransferee = to
+	c.transferElapsed = 0
+	if pr.match == c.log.lastIndex() {
+		c.sendTimeoutNow(to)
+	} else {
+		c.sendAppend(to)
+	}
+	return nil
+}
+
+func (c *Core) sendTimeoutNow(to uint64) {
+	c.send(Message{To: to, Type: MsgTimeoutNow})
 }
 
 // ReadIndex starts a linearizable read tagged ctx (section 6.4 of the Raft
@@ -716,6 +799,9 @@ type Status struct {
 	SnapIndex                  uint64
 	Progress                   map[uint64]PeerProgress
 	ElectionsStarted           uint64
+	// LeadTransferee is the target of an in-progress leadership transfer
+	// (leader only), or None.
+	LeadTransferee uint64
 }
 
 // PeerProgress is the leader's view of one follower.
@@ -729,7 +815,7 @@ func (c *Core) Status() Status {
 	s := Status{
 		ID: c.id, Term: c.term, Vote: c.vote, Lead: c.lead, Role: c.role,
 		Commit: c.log.committed, Applied: c.log.applied, LastIndex: c.log.lastIndex(),
-		SnapIndex: c.log.snapIndex, ElectionsStarted: c.ElectionsStarted,
+		SnapIndex: c.log.snapIndex, ElectionsStarted: c.ElectionsStarted, LeadTransferee: c.leadTransferee,
 	}
 	if c.role == Leader {
 		s.Progress = map[uint64]PeerProgress{}

@@ -11,8 +11,10 @@
 // with leader leases for vote rejection, log replication with fast conflict
 // backtracking, commit only of current-term entries, snapshots with
 // InstallSnapshot, and ReadIndex for linearizable reads.
-// Not implemented: membership changes (the cluster is fixed at 5 nodes) and
-// leadership transfer.
+// Leadership transfer (thesis section 3.10): the leader catches the target
+// up, stops accepting proposals, and sends it TimeoutNow so it campaigns at
+// once, skipping PreVote and the followers' CheckQuorum lease.
+// Not implemented: membership changes (the cluster is fixed at 5 nodes).
 package raft
 
 import "fmt"
@@ -51,12 +53,15 @@ const (
 	MsgHeartbeat
 	MsgHeartbeatResp
 	MsgSnap
+	// MsgTimeoutNow tells a caught-up follower to start an election now, as
+	// the last step of a leadership transfer.
+	MsgTimeoutNow
 )
 
 var msgNames = map[MsgType]string{
 	MsgVote: "Vote", MsgVoteResp: "VoteResp", MsgPreVote: "PreVote", MsgPreVoteResp: "PreVoteResp",
 	MsgApp: "App", MsgAppResp: "AppResp", MsgHeartbeat: "Heartbeat", MsgHeartbeatResp: "HeartbeatResp",
-	MsgSnap: "Snap",
+	MsgSnap: "Snap", MsgTimeoutNow: "TimeoutNow",
 }
 
 func (t MsgType) String() string {
@@ -164,6 +169,10 @@ type NotLeaderError struct{ Lead uint64 }
 func (e *NotLeaderError) Error() string {
 	return fmt.Sprintf("raft: not leader (leader hint %d)", e.Lead)
 }
+
+// ErrTransferInProgress is returned by Propose while the leader is handing
+// leadership to another node. Callers retry, and will find the new leader.
+var ErrTransferInProgress = fmt.Errorf("raft: leadership transfer in progress")
 
 // ErrNotReady is returned by ReadIndex while a new leader has not yet
 // committed an entry of its term. Callers retry shortly.

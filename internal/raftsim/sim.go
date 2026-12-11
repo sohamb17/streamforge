@@ -187,6 +187,38 @@ func (c *Cluster) Restart(id uint64) {
 }
 
 // Partition splits the cluster into the given groups. Nodes not listed are
+// TransferLeader asks node `from` (the leader) to hand leadership to `to`
+// and flushes its outbox, the way the node driver would.
+func (c *Cluster) TransferLeader(from, to uint64) error {
+	n := c.Nodes[from]
+	if n == nil || !n.Up {
+		return fmt.Errorf("raftsim: node %d is not up", from)
+	}
+	err := n.Core.TransferLeader(to)
+	c.process(n)
+	return err
+}
+
+// MostCaughtUpFollower returns the up, unpaused follower with the highest
+// match index in the leader's view, or 0.
+func (c *Cluster) MostCaughtUpFollower(leader uint64) uint64 {
+	n := c.Nodes[leader]
+	if n == nil || !n.Up {
+		return 0
+	}
+	var best, bestMatch uint64
+	for id, pr := range n.Core.Status().Progress {
+		f := c.Nodes[id]
+		if id == leader || f == nil || !f.Up || f.Paused {
+			continue
+		}
+		if best == 0 || pr.Match > bestMatch || (pr.Match == bestMatch && id < best) {
+			best, bestMatch = id, pr.Match
+		}
+	}
+	return best
+}
+
 // isolated from everyone.
 func (c *Cluster) Partition(groups ...[]uint64) {
 	c.blocked = map[[2]uint64]bool{}
