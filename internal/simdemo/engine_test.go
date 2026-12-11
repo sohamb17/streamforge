@@ -14,7 +14,7 @@ func TestEngineSurvivesEveryFault(t *testing.T) {
 	for i := 0; i < 50; i++ {
 		e.Advance(200) // 10 s warm-up
 	}
-	actions := []string{"kill-leader", "partition", "pause-leader", "kill-follower", "kill-worker", "redeliver", "lossy-network"}
+	actions := []string{"kill-leader", "transfer-leader", "partition", "pause-leader", "kill-follower", "kill-worker", "redeliver", "lossy-network"}
 	for _, a := range actions {
 		if msg := e.Chaos(a); msg != "" {
 			t.Fatalf("%s refused: %s", a, msg)
@@ -48,4 +48,46 @@ func TestEngineSurvivesEveryFault(t *testing.T) {
 	}
 	t.Logf("%d windows (%d during faults), %d ops linearizable; oracle %d zone checks, 0 bad; %d zones; dups ignored %.0f; term %d",
 		len(s.Checks.Linz), chaos, ops, s.Checks.Oracle.TotalChecks, len(s.Zones), s.Ingest.DuplicatesIgnored, s.Term)
+}
+
+// TestHandoverMovesLeadershipQuickly: the dashboard's "Hand over leadership"
+// button moves leadership to another node well within one election timeout
+// of simulated time, and the linearizability and oracle checks stay clean.
+func TestHandoverMovesLeadershipQuickly(t *testing.T) {
+	e, err := New(7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Advance(0)
+	for i := 0; i < 50; i++ {
+		e.Advance(200)
+	}
+	old := e.leader()
+	if old == 0 {
+		t.Fatal("no leader after warm-up")
+	}
+	if msg := e.Chaos("transfer-leader"); msg != "" {
+		t.Fatalf("transfer-leader refused: %s", msg)
+	}
+	start := e.SimMs
+	for i := 0; i < 100 && (e.leader() == old || e.leader() == 0); i++ {
+		e.Advance(10)
+	}
+	if l := e.leader(); l == old || l == 0 {
+		t.Fatalf("leadership did not move from node %d (leader now %d)", old, l)
+	}
+	took := e.SimMs - start
+	t.Logf("handover %d -> %d took %d simulated ms", old, e.leader(), took)
+	for i := 0; i < 100; i++ {
+		e.Advance(200)
+	}
+	s := e.Snapshot()
+	for _, w := range s.Checks.Linz {
+		if w.Verdict != "ok" {
+			t.Fatalf("window ending %d: %s", w.End, w.Verdict)
+		}
+	}
+	if s.Checks.Oracle.TotalBad != 0 {
+		t.Fatalf("oracle: %+v", s.Checks.Oracle)
+	}
 }

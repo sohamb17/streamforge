@@ -6,6 +6,7 @@ const ACTIONS: { id: string; title: string; icon: string; desc: string; modes: (
   { id: "kill-leader", icon: "☠", title: "Kill the leader", modes: ["live", "sim"], desc: "SIGKILL the Raft leader. A new one should take over in about a second, with no lost or doubled writes." },
   { id: "partition", icon: "✂", title: "Partition the network", modes: ["live", "sim"], desc: "Cut the leader and one follower off from the other three. Only the majority side may commit." },
   { id: "pause-leader", icon: "❄", title: "Freeze the leader", modes: ["live", "sim"], desc: "Pause it like a long GC stall. The others elect a new leader; the old one steps down when it wakes." },
+  { id: "transfer-leader", icon: "⇄", title: "Hand over leadership", modes: ["live", "sim"], desc: "A planned handover, as in a rolling restart: the leader catches the most up-to-date follower up and tells it to run now. No election timeout to wait out." },
   { id: "kill-follower", icon: "⚡", title: "Kill a follower", modes: ["live", "sim"], desc: "Writes continue on 4 of 5 nodes. When it comes back it catches up, by snapshot if it fell far behind." },
   { id: "kill-worker", icon: "⟳", title: "Crash the stream worker", modes: ["live", "sim"], desc: "It restarts from the offset stored in Raft, not from Kafka, so no trip is counted twice." },
   { id: "redeliver", icon: "⧉", title: "Deliver duplicates", modes: ["live", "sim"], desc: "Re-send an already committed batch and replay Kafka offsets. Both must be ignored." },

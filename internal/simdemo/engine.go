@@ -405,7 +405,7 @@ func (e *Engine) Chaos(action string) string {
 	dur := int64(10_000)
 	target := ""
 	switch action {
-	case "kill-leader", "pause-leader", "partition":
+	case "kill-leader", "pause-leader", "partition", "transfer-leader":
 		if l == 0 {
 			return "no leader right now"
 		}
@@ -421,6 +421,18 @@ func (e *Engine) Chaos(action string) string {
 		target = fmt.Sprintf("node %d", l)
 		e.failWait, e.failOld = e.SimMs, l
 		e.healFn = func() { e.c.Unpause(l) }
+	case "transfer-leader":
+		to := e.c.MostCaughtUpFollower(l)
+		if to == 0 {
+			return "no follower available"
+		}
+		if err := e.c.TransferLeader(l, to); err != nil {
+			return err.Error()
+		}
+		target = fmt.Sprintf("node %d → node %d", l, to)
+		e.failWait, e.failOld = e.SimMs, l
+		e.healFn = func() {}
+		dur = 3000
 	case "kill-follower":
 		if follower == 0 {
 			return "no follower available"

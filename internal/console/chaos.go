@@ -2,6 +2,7 @@ package console
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand"
@@ -19,13 +20,14 @@ var chaosCatalog = map[string]struct {
 	heal time.Duration
 	desc string
 }{
-	"kill-leader":   {20 * time.Second, "SIGKILL the Raft leader; restart it 20 s later"},
-	"kill-follower": {20 * time.Second, "SIGKILL a follower; restart it 20 s later"},
-	"partition":     {20 * time.Second, "cut the leader and one follower off from the other three for 20 s"},
-	"pause-leader":  {10 * time.Second, "freeze the leader process (like a long GC pause) for 10 s"},
-	"kill-worker":   {10 * time.Second, "SIGKILL stream worker 1; restart it 10 s later"},
-	"redeliver":     {3 * time.Second, "make every worker re-send its last batch and re-read 2,000 Kafka offsets"},
-	"stop-redis":    {15 * time.Second, "kill the Redis cache for 15 s"},
+	"kill-leader":     {20 * time.Second, "SIGKILL the Raft leader; restart it 20 s later"},
+	"transfer-leader": {3 * time.Second, "planned handover: the leader catches the most up-to-date follower up and tells it to campaign now"},
+	"kill-follower":   {20 * time.Second, "SIGKILL a follower; restart it 20 s later"},
+	"partition":       {20 * time.Second, "cut the leader and one follower off from the other three for 20 s"},
+	"pause-leader":    {10 * time.Second, "freeze the leader process (like a long GC pause) for 10 s"},
+	"kill-worker":     {10 * time.Second, "SIGKILL stream worker 1; restart it 10 s later"},
+	"redeliver":       {3 * time.Second, "make every worker re-send its last batch and re-read 2,000 Kafka offsets"},
+	"stop-redis":      {15 * time.Second, "kill the Redis cache for 15 s"},
 }
 
 // ErrBusy is returned when another action is running or cooling down.
@@ -203,6 +205,28 @@ func (c *chaosState) inject(ctx context.Context, action string) (string, func(co
 			return "", nil, err
 		}
 		return fmt.Sprintf("node %d", leader), func(ctx context.Context) { _ = d.Unpause(ctx, id) }, nil
+	case "transfer-leader":
+		leader, _ := c.leaderAndFollowers()
+		if leader == 0 {
+			return "", nil, errors.New("no leader right now")
+		}
+		addr := c.l.cfg.AdminAddrs[leader]
+		c.startLeaderWait(leader)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+"/admin/transfer", nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return "", nil, err
+		}
+		defer resp.Body.Close()
+		var out struct {
+			Leader uint64  `json:"leader"`
+			TookMs float64 `json:"took_ms"`
+		}
+		if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&out) != nil {
+			return "", nil, fmt.Errorf("transfer refused by node %d (HTTP %d)", leader, resp.StatusCode)
+		}
+		go c.l.addLog("raft", "leadership handed from node %d to node %d in %.1f ms (measured by the old leader)", leader, out.Leader, out.TookMs)
+		return fmt.Sprintf("node %d → node %d", leader, out.Leader), func(context.Context) {}, nil
 	case "kill-follower":
 		_, fs := c.leaderAndFollowers()
 		if len(fs) == 0 {
