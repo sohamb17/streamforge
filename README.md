@@ -24,7 +24,7 @@ to WebAssembly, on a simulated network in your browser.
 | Question | How it is answered | Evidence |
 |---|---|---|
 | Do feature values stay correct when processes crash, replay or race? | Offsets and window state commit atomically with outputs in one Raft entry; idempotent apply; deterministic windows | 0 oracle mismatches after repeated worker kills on 1M real trips; byte-identical state fingerprint on replay ([Gate 1](bench/results/gate1/)); duplicates ignored under injected redelivery ([faults](bench/results/faults/SUMMARY.md)) |
-| Is the replicated store safe under failures? | Raft with PreVote, CheckQuorum, ReadIndex, snapshots, WAL with fsync | Porcupine-checked histories (55k to 69k ops each) linearizable under SIGKILLed and paused leaders and iptables partitions; a negative control is correctly rejected; 1,500 randomized simulated fault schedules; 4 of 4 re-injected classic Raft bugs caught ([raft-sim](bench/results/raft-sim/)) |
+| Is the replicated store safe under failures? | Raft with PreVote, CheckQuorum, ReadIndex, snapshots, WAL with fsync | Porcupine-checked histories (55k to 69k ops each) linearizable under SIGKILLed and paused leaders and iptables partitions; a negative control is correctly rejected; 1,500 randomized simulated fault schedules; 10 of 10 re-injected bugs caught, classic Raft and leadership-transfer ([raft-sim](bench/results/raft-sim/)) |
 | Do training features match serving features? | One window implementation; integer sums; point-in-time join | 294,543 streaming history rows equal a backfill from offset 0; 300/300 online reads equal the point-in-time join ([Gate 3](bench/results/gate3/)) |
 | Can the measurements be defended? | Open-loop load generator (no coordinated omission), histograms, stated hardware | [REPORT.md](bench/results/gate4/REPORT.md) |
 
@@ -36,6 +36,7 @@ Measured on one 2-vCPU machine with all 15 containers sharing it ([environment](
 | Freshness at that rate (event published → features committed in Raft) | p50 34 ms, p99 63 ms |
 | Raft writes, 5 nodes, fsync on majority, 32 closed-loop clients | 1,718 writes/s, p99 24.6 ms |
 | Write unavailability after SIGKILL of the leader (5 runs) | median 381 ms (360 to 521 ms) |
+| Write unavailability, leader crash vs planned handover (5 runs each, Apple M5 laptop) | median 341 ms vs 27 ms ([mac results](bench/results/mac/)) |
 | Linearizable GetFeatures (ReadIndex on the leader), open-loop 1,000 req/s | p50 3.6 ms, p99 13.2 ms, 0 errors |
 | Cached GetFeatures (bounded staleness, 2 s TTL), open-loop 2,000 req/s | p99 21.6 ms, 0 errors (33.1 ms before request coalescing) |
 
@@ -60,11 +61,11 @@ training/serving consistency, not a tuned model.
 |---|---|---|
 | Event log | Kafka (KRaft), topic partitioned by pickup zone | `cmd/replayer`, `internal/tlc` |
 | Stream processing | Go consumer group, event-time 1-minute buckets, 30 s watermark lateness, late events counted not merged | `internal/window`, `internal/worker` |
-| Online store | **Raft built without a consensus library** (`internal/raft`: pure tick-driven core), WAL + snapshots, gRPC transport | `internal/raft`, `internal/raftnode`, `internal/store` |
+| Online store | **Raft built without a consensus library** (`internal/raft`: pure tick-driven core), WAL + snapshots, gRPC transport, leadership transfer on graceful shutdown | `internal/raft`, `internal/raftnode`, `internal/store` |
 | Serving | gRPC with deadlines; ReadIndex reads or Redis read-through cache with TTL bound and circuit breaker | `internal/serving`, `internal/cache` |
 | Offline history | Postgres, idempotent upsert, point-in-time join | `internal/history` |
 | Verification | Porcupine linearizability checks, deterministic simulation, oracle, parity, mutation testing | `internal/raftsim`, `internal/probe`, `cmd/verify`, `faults/` |
-| Ops | Docker Compose, Prometheus histograms, Grafana, pprof | `deploy/compose` |
+| Ops | Docker Compose, Prometheus histograms, Grafana, pprof; Kubernetes StatefulSet with PDB and readiness; Terraform for 3 AWS zones | `deploy/compose`, `deploy/k8s`, `deploy/aws` |
 | Demo | React dashboard; live via Server-Sent Events or the Go code as WebAssembly | `web/`, `internal/console`, `internal/simdemo` |
 
 ## Run it locally
@@ -104,7 +105,8 @@ internal/      raft (core), raftnode (driver, WAL, transport), store (state mach
                serving, cache, history, oracle, raftsim (simulator), probe, linz (Porcupine model),
                console (dashboard backend), simdemo (in-browser engine)
 proto/ gen/    gRPC contracts and generated code
-deploy/        Docker Compose (local, production overlay with Caddy), Prometheus, Grafana, SQL
+deploy/        Docker Compose (local, production overlay with Caddy), Prometheus, Grafana, SQL,
+               k8s/ (StatefulSet, PDB, kind, rolling-restart test), aws/ (Terraform, zone-outage drill)
 faults/        fault-injection scenarios        bench/  load generator scripts and all recorded results
 web/           dashboard                         ml/     small scikit-learn consumer of the features
 docs/          WALKTHROUGH.md (design notes), DEPLOY.md
@@ -113,7 +115,11 @@ docs/          WALKTHROUGH.md (design notes), DEPLOY.md
 ## Honest scope
 
 - The Raft implementation is a learning and evidence choice. A production team would back an online store with
-  etcd, DynamoDB or Cassandra. Membership is fixed at five nodes; there is no leadership transfer.
+  etcd, DynamoDB or Cassandra. Membership is fixed at five nodes.
+- The Kubernetes StatefulSet (`deploy/k8s`) has been run on kind: a rolling restart of all 5 pods under the
+  probe stayed linearizable with a 41 ms longest write gap ([results](bench/results/k8s/rolling-restart/)).
+  The three-zone AWS deployment (`deploy/aws`) passes `terraform validate` but has not been applied; no numbers
+  are claimed for it.
 - Delivery is **at-least-once with idempotent application**, which gives effectively-once effects on the online
   store. It is not end-to-end exactly-once: the Postgres history and the cache sit outside the Raft entry
   (see the [walkthrough](docs/WALKTHROUGH.md#4-delivery-semantics)).

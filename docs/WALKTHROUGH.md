@@ -191,9 +191,22 @@ is what makes deterministic simulation possible.
 - **Client retries**: puts carry `(client id, sequence)`; the state
   machine stores the last sequence per client, so a retried write is
   applied at most once.
-- **Not implemented**: membership changes (fixed at 5 nodes), leadership
-  transfer, chunked snapshots, leader leases for reads (ReadIndex always
-  costs a heartbeat round).
+- **Leadership transfer** (thesis section 3.10): `Core.TransferLeader(to)`.
+  The leader stops accepting proposals (`ErrTransferInProgress`, which
+  clients retry), catches the target's log up, then sends `MsgTimeoutNow`.
+  The target campaigns at once without PreVote, and its vote requests carry
+  a marker so followers inside their CheckQuorum lease still answer them:
+  the leader they heard from is the one asking for the handover. If the
+  target has not won within one election timeout, the leader abandons the
+  transfer and takes writes again. `storenode` transfers on SIGTERM
+  (`-transfer-on-stop`), so planned restarts skip the election timeout.
+  Tests: `internal/raftsim/transfer_test.go` (catch-up of a lagging target,
+  abort when the target is down, randomized transfers under partitions and
+  message loss) and `TestTransferLeadershipOverNetwork` (real gRPC nodes
+  under client writes).
+- **Not implemented**: membership changes (fixed at 5 nodes), chunked
+  snapshots, leader leases for reads (ReadIndex always costs a heartbeat
+  round).
 
 ## 7. How correctness is tested
 
@@ -206,7 +219,10 @@ is what makes deterministic simulation possible.
    linearizability of the full client history, and features equal to the
    oracle. 1,000 + 500 seeds pass (`bench/results/raft-sim/`).
 3. **Mutation testing** (`scripts/mutation-test.sh`): four classic Raft bugs
-   are put back in one at a time; each is caught.
+   and six leadership-transfer and lease bugs are put back in one at a time;
+   all ten are caught. Removing the CheckQuorum lease check used to go
+   unnoticed (PreVote hides it in most schedules); the one-way partition
+   test `TestOneWayPartitionDoesNotDisruptLeader` now catches it.
 4. **Real faults on the Docker cluster** (`faults/`): SIGKILL of the leader,
    `docker pause` of the leader, follower kill long enough to need a
    snapshot, 3/2 iptables partitions with the leader on either side, worker
@@ -286,7 +302,11 @@ is what makes deterministic simulation possible.
 
 ## 10. Known limitations and next steps
 
-- Fixed membership (no joint consensus); no leadership transfer.
+- Fixed membership (no joint consensus).
+- The Kubernetes setup (`deploy/k8s`) has one recorded result, a rolling
+  restart on kind (linearizable, 41 ms longest write gap). The AWS multi-AZ
+  setup (`deploy/aws`) passes `terraform validate` but has not been applied;
+  its README says what to measure.
 - Snapshots are sent whole; fine for a small state, not for gigabytes.
 - ReadIndex costs a heartbeat round per batch of reads; leader leases
   would make reads cheaper at the cost of clock assumptions.
