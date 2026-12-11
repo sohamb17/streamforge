@@ -16,7 +16,7 @@ else minority="${fs[0]} ${fs[1]}"; majority="$l ${fs[2]} ${fs[3]}"; fi
 note "FAULT partition minority=[$minority] majority=[$majority] (leader was $l)"
 partition "$minority" "$majority"
 sleep 2
-declare -A c0; for n in $minority; do c0[$n]=$(commit_of "$n"); done
+c0=(); for n in $minority; do c0[$n]=$(commit_of "$n"); done
 snapshot_cluster "2 s into partition"
 sleep 18
 snapshot_cluster "20 s into partition"

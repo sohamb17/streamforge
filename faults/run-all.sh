@@ -5,6 +5,7 @@
 set -uo pipefail
 cd "$(dirname "$0")"
 ./leader-crash.sh
+./leader-transfer.sh
 ./follower-restart.sh
 MODE=leader-minority ./partition.sh
 MODE=leader-majority ./partition.sh

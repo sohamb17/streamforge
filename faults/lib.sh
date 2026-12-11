@@ -69,7 +69,17 @@ setup_scenario() { # setup_scenario <name>
   note "scenario $1 starting; leader is $(wait_leader)"
 }
 
-note() { echo "$(date +%s%3N) $*" | tee -a "$OUT/events.txt"; }
+# now_ms prints Unix time in milliseconds. GNU date has %N; macOS date does
+# not (it prints a literal "N"), so fall back to gdate, perl, then python3.
+now_ms() {
+  local t
+  t=$(date +%s%3N 2>/dev/null)
+  case "$t" in *[!0-9]*|"") ;; *) echo "$t"; return ;; esac
+  if command -v gdate >/dev/null 2>&1; then gdate +%s%3N; return; fi
+  if command -v perl >/dev/null 2>&1; then perl -MTime::HiRes=time -e 'printf "%d\n", time()*1000'; return; fi
+  python3 -c 'import time; print(int(time.time()*1000))'
+}
+note() { echo "$(now_ms) $*" | tee -a "$OUT/events.txt"; }
 
 # start_probe <seconds>: records a history in the background.
 start_probe() {
@@ -108,7 +118,7 @@ check_converged() {
       s=$(node_status "$n"); [ -z "$s" ] && continue
       fps="$fps $(jget "$s" Fingerprint)"; apps="$apps $(jget "$s" Applied)"
     done
-    if [ "$(echo $fps | tr ' ' '\n' | sort -u | wc -l)" = 1 ] && [ "$(echo $apps | tr ' ' '\n' | sort -u | wc -l)" = 1 ]; then ok=1; break; fi
+    if [ "$(echo $fps | tr ' ' '\n' | sort -u | wc -l | tr -d ' ')" = 1 ] && [ "$(echo $apps | tr ' ' '\n' | sort -u | wc -l | tr -d ' ')" = 1 ]; then ok=1; break; fi
   done
   snapshot_cluster "after convergence (replayer paused)"
   docker unpause "${PROJECT}-replayer-1" >/dev/null 2>&1 || true
