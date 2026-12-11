@@ -1,0 +1,29 @@
+#!/bin/bash
+# Boot script for the services instance: Docker, the repo, one month of trip
+# data, and the non-Raft half of the stack pointed at the five EC2 store nodes.
+set -euxo pipefail
+exec > >(tee /var/log/streamforge-boot.log) 2>&1
+
+dnf install -y git docker
+systemctl enable --now docker
+mkdir -p /usr/local/lib/docker/cli-plugins
+curl -fsSL "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-aarch64" \
+  -o /usr/local/lib/docker/cli-plugins/docker-compose
+chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+usermod -aG docker ec2-user
+
+git clone "${repo_url}" /opt/streamforge
+cd /opt/streamforge
+git checkout "${git_ref}"
+chown -R ec2-user:ec2-user /opt/streamforge
+data/fetch.sh
+
+# Compose reads STORE_PEERS for the workers, server and tools. --no-deps keeps
+# it from starting the local storenode containers the server depends on.
+echo 'STORE_PEERS=${store_peers}' > deploy/compose/.env
+export STORE_PEERS='${store_peers}'
+C="docker compose -f deploy/compose/docker-compose.yml"
+$C build
+$C up -d --no-deps kafka postgres redis
+sleep 20
+$C up -d --no-deps replayer worker1 worker2 server

@@ -1,0 +1,72 @@
+#!/bin/bash
+# Boot script for Raft node ${node_id}: build storenode from source, run it
+# under systemd, and copy its snapshot to S3 every 10 minutes.
+set -euxo pipefail
+exec > >(tee /var/log/streamforge-boot.log) 2>&1
+
+dnf install -y git tar
+
+curl -fsSL "https://go.dev/dl/go${go_version}.linux-arm64.tar.gz" | tar -C /usr/local -xz
+export PATH=/usr/local/go/bin:$PATH HOME=/root GOCACHE=/root/.cache/go-build GOTOOLCHAIN=auto
+
+git clone "${repo_url}" /opt/streamforge
+cd /opt/streamforge
+git checkout "${git_ref}"
+CGO_ENABLED=0 go build -trimpath -o /usr/local/bin/storenode ./cmd/storenode
+
+useradd --system --home /var/lib/streamforge streamforge || true
+install -d -o streamforge -g streamforge /var/lib/streamforge
+
+cat > /etc/systemd/system/storenode.service <<'UNIT'
+[Unit]
+Description=StreamForge Raft node ${node_id}
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=streamforge
+ExecStart=/usr/local/bin/storenode -id ${node_id} -peers ${peers} -data /var/lib/streamforge -listen :7000 -http :9100 -fsync=${fsync} -transfer-on-stop 3s
+Restart=always
+RestartSec=1
+# SIGTERM first, so a leader hands over before it exits.
+KillSignal=SIGTERM
+TimeoutStopSec=15
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+cat > /usr/local/bin/streamforge-snapshot-backup <<'SCRIPT'
+#!/bin/bash
+# Copy the latest snapshot, if any, to S3 with a timestamp.
+set -euo pipefail
+f=/var/lib/streamforge/snapshot
+[ -f "$f" ] || exit 0
+aws s3 cp "$f" "${snapshot_uri}/snapshot-$(date -u +%Y%m%dT%H%M%SZ)" --only-show-errors
+SCRIPT
+chmod +x /usr/local/bin/streamforge-snapshot-backup
+
+cat > /etc/systemd/system/streamforge-snapshot-backup.service <<'UNIT'
+[Unit]
+Description=Copy the StreamForge snapshot to S3
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/streamforge-snapshot-backup
+UNIT
+
+cat > /etc/systemd/system/streamforge-snapshot-backup.timer <<'UNIT'
+[Unit]
+Description=Copy the StreamForge snapshot to S3 every 10 minutes
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target
+UNIT
+
+systemctl daemon-reload
+systemctl enable --now storenode.service streamforge-snapshot-backup.timer

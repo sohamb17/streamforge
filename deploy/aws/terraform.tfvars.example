@@ -1,0 +1,6 @@
+# Copy to terraform.tfvars (git-ignored) and fill in.
+admin_cidr     = "203.0.113.7/32" # curl -s https://checkip.amazonaws.com
+ssh_public_key = "ssh-ed25519 AAAA... you@mac"
+budget_email   = "you@example.com"
+# monthly_budget_usd = 20
+# git_ref            = "main"
