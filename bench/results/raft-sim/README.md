@@ -29,8 +29,8 @@ RAFTSIM_SEEDS=500  go test ./internal/raftsim/ -run 'TestRandomizedHeavyChurn$' 
 scripts/mutation-test.sh   # see mutation-testing.md
 ```
 
-`mutation-testing.md` shows that the suite fails when classic Raft bugs are
-put back in. The Figure 8 bug is caught by the linearizability check in
+`mutation-testing.md` shows that the suite fails when classic Raft bugs, and
+bugs in leadership transfer and the CheckQuorum lease, are put back in. The Figure 8 bug is caught by the linearizability check in
 only a small fraction of heavy-churn seeds (1 of 300 in the recorded run):
 it needs a specific sequence of three leader changes, and the random
 schedule rarely produces it. A targeted test for it would be stronger.
